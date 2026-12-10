@@ -25,8 +25,8 @@ public final class MapConfig {
 
         builder.comment("Tile generation settings").push("render");
         tileSize = builder
-                .comment("Pixel size of a tile. Supported values are 128, 256 and 512.")
-                .defineInRange("tileSize", 256, 128, 512);
+                .comment("Pixel size of a tile. A smaller tile keeps server tick time predictable.")
+                .defineInRange("tileSize", 128, 128, 256);
         cacheSeconds = builder
                 .comment("How long generated tiles stay in memory.")
                 .defineInRange("cacheSeconds", 300, 10, 86400);

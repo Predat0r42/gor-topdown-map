@@ -5,8 +5,11 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
 
@@ -18,10 +21,12 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
 
 public final class MapRenderer {
     private final MinecraftServer server;
     private final Map<TileKey, CachedTile> cache = new ConcurrentHashMap<>();
+    private final Semaphore renderPermit = new Semaphore(1, true);
 
     public MapRenderer(MinecraftServer server) {
         this.server = server;
@@ -35,16 +40,19 @@ public final class MapRenderer {
             return cached.bytes;
         }
 
-        CompletableFuture<byte[]> result = new CompletableFuture<>();
-        server.execute(() -> {
-            try {
-                result.complete(renderOnServerThread(dimension, tileX, tileZ));
-            } catch (Throwable throwable) {
-                result.completeExceptionally(throwable);
-            }
-        });
-
+        boolean acquired = false;
         try {
+            renderPermit.acquire();
+            acquired = true;
+            CompletableFuture<byte[]> result = new CompletableFuture<>();
+            server.execute(() -> {
+                try {
+                    loadAndRender(dimension, tileX, tileZ, result);
+                } catch (Throwable throwable) {
+                    result.completeExceptionally(throwable);
+                }
+            });
+
             byte[] bytes = result.get();
             cache.put(key, new CachedTile(bytes, now));
             return bytes;
@@ -53,6 +61,10 @@ public final class MapRenderer {
             throw new IOException("Tile render interrupted", exception);
         } catch (ExecutionException exception) {
             throw new IOException("Tile render failed", exception.getCause());
+        } finally {
+            if (acquired) {
+                renderPermit.release();
+            }
         }
     }
 
@@ -60,31 +72,94 @@ public final class MapRenderer {
         cache.clear();
     }
 
-    private byte[] renderOnServerThread(ResourceLocation dimension, int tileX, int tileZ) throws IOException {
+    private void loadAndRender(ResourceLocation dimension, int tileX, int tileZ, CompletableFuture<byte[]> result) {
         ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, dimension));
         if (level == null) {
-            throw new IOException("Unknown dimension " + dimension);
+            result.completeExceptionally(new IOException("Unknown dimension " + dimension));
+            return;
         }
 
         int size = MapConfig.CONFIG.tileSize.get();
         int blockOffsetX = tileX * size;
         int blockOffsetZ = tileZ * size;
+        int chunksPerTile = (size + 15) / 16;
+        int firstChunkX = blockOffsetX >> 4;
+        int firstChunkZ = blockOffsetZ >> 4;
+        CompletableFuture<?>[] chunkTasks = new CompletableFuture<?>[(chunksPerTile + 1) * chunksPerTile];
+
+        int taskIndex = 0;
+        for (int chunkX = 0; chunkX < chunksPerTile + 1; chunkX++) {
+            for (int chunkZ = 0; chunkZ < chunksPerTile; chunkZ++) {
+                chunkTasks[taskIndex++] = level.getChunkSource().getChunkFuture(
+                        firstChunkX + chunkX,
+                        firstChunkZ + chunkZ,
+                        ChunkStatus.FULL,
+                        true
+                );
+            }
+        }
+
+        CompletableFuture.allOf(chunkTasks).whenComplete((ignored, throwable) -> {
+            if (throwable != null) {
+                result.completeExceptionally(throwable);
+                return;
+            }
+            server.execute(() -> {
+                try {
+                    result.complete(renderOnServerThread(level, tileX, tileZ, chunkTasks, firstChunkX, firstChunkZ));
+                } catch (Throwable error) {
+                    result.completeExceptionally(error);
+                }
+            });
+        });
+    }
+
+    private byte[] renderOnServerThread(
+            ServerLevel level,
+            int tileX,
+            int tileZ,
+            CompletableFuture<?>[] chunkTasks,
+            int firstChunkX,
+            int firstChunkZ
+    ) throws IOException {
+        int size = MapConfig.CONFIG.tileSize.get();
+        int blockOffsetX = tileX * size;
+        int blockOffsetZ = tileZ * size;
         BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_RGB);
+        int chunksPerTile = (size + 15) / 16;
+        ChunkAccess[][] chunks = new ChunkAccess[chunksPerTile + 1][chunksPerTile];
+
+        int taskIndex = 0;
+        for (int chunkX = 0; chunkX < chunksPerTile + 1; chunkX++) {
+            for (int chunkZ = 0; chunkZ < chunksPerTile; chunkZ++) {
+                int chunkWorldX = firstChunkX + chunkX;
+                int chunkWorldZ = firstChunkZ + chunkZ;
+                @SuppressWarnings("unchecked")
+                CompletableFuture<ChunkResult<ChunkAccess>> task =
+                        (CompletableFuture<ChunkResult<ChunkAccess>>) chunkTasks[taskIndex++];
+                chunks[chunkX][chunkZ] = task.join().orElseThrow(
+                        () -> new IOException("Chunk load failed: " + chunkWorldX + ", " + chunkWorldZ)
+                );
+            }
+        }
 
         for (int localZ = 0; localZ < size; localZ++) {
             for (int localX = 0; localX < size; localX++) {
                 int worldX = blockOffsetX + localX;
                 int worldZ = blockOffsetZ + localZ;
-                int height = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, worldX, worldZ);
+                ChunkAccess chunk = chunks[localX >> 4][localZ >> 4];
+                int height = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, worldX & 15, worldZ & 15);
                 BlockPos pos = new BlockPos(worldX, Math.max(level.getMinBuildHeight(), height - 1), worldZ);
-                BlockState state = level.getBlockState(pos);
+                BlockState state = chunk.getBlockState(pos);
                 MapColor mapColor = state.getMapColor(level, pos);
                 int color = mapColor.col;
 
-                int neighborHeight = level.getHeight(
+                int neighborWorldX = worldX + Math.min(1, size - localX - 1);
+                ChunkAccess neighborChunk = chunks[(neighborWorldX >> 4) - firstChunkX][localZ >> 4];
+                int neighborHeight = neighborChunk.getHeight(
                         Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
-                        worldX + Math.min(1, size - localX - 1),
-                        worldZ
+                        neighborWorldX & 15,
+                        worldZ & 15
                 );
                 int shade = Math.max(-35, Math.min(35, (height - neighborHeight) * 12));
                 image.setRGB(localX, localZ, shade(color, shade));

@@ -31,7 +31,7 @@ public final class MapUi {
                 const context = canvas.getContext('2d');
                 const worldSelect = document.querySelector('#world');
                 const status = document.querySelector('#status');
-                const tileSize = 256;
+                const tileSize = 128;
                 let world = 'minecraft:overworld';
                 let zoom = 0;
                 let centerX = 0;

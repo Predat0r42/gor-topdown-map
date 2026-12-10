@@ -31,7 +31,7 @@ public final class MapHttpServer {
         try {
             int port = MapConfig.CONFIG.port.get();
             httpServer = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
-            executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(4);
+            executor = (ThreadPoolExecutor) Executors.newFixedThreadPool(2);
             httpServer.setExecutor(executor);
             httpServer.createContext("/", this::handleRoot);
             httpServer.createContext("/api/worlds", this::handleWorlds);

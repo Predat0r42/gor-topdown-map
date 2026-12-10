@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Server",
+      "presentation": {
+        "group": "Mod Development - gor-topdown-map",
+        "order": 0
+      },
+      "projectName": "gor-topdown-map",
+      "mainClass": "net.neoforged.devlaunch.Main",
+      "args": [
+        "@D:\\GORPAPKA\\mapmod-work\\build\\moddev\\serverRunProgramArgs.txt"
+      ],
+      "vmArgs": [
+        "@D:\\GORPAPKA\\mapmod-work\\build\\moddev\\serverRunVmArgs.txt",
+        "-Dfml.modFolders\u003dgortopdownmap%%D:\\GORPAPKA\\mapmod-work\\bin\\main"
+      ],
+      "cwd": "${workspaceFolder}\\run\\server",
+      "env": {},
+      "console": "internalConsole",
+      "shortenCommandLine": "none"
+    }
+  ]
+}
