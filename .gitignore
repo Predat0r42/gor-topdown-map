@@ -1,0 +1,9 @@
+.gradle/
+build/
+run/
+downloads/
+assets/
+webapp.zip
+test-tile.png
+*.iml
+.idea/
